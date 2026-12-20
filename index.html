@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Color sensor</title>
+<style>
+  :root { --bg:#fff; --card:#f6f6f6; --fg:#1a1a1a; --muted:#777; --track:#e4e4e4; --accent:#1e88e5; --ok:#2e9e4f; --err:#d32f2f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141414; --card:#1f1f1f; --fg:#eee; --muted:#9a9a9a; --track:#333; } }
+  * { box-sizing:border-box; }
+  body { font-family:system-ui,sans-serif; background:var(--bg); color:var(--fg); max-width:520px; margin:0 auto; padding:1.5rem 1rem 3rem; }
+  h1 { font-size:1.35rem; margin:0 0 .25rem; }
+  .conn { color:var(--muted); font-size:.85rem; margin-bottom:1.25rem; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#999; margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  .card { background:var(--card); border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  .card h2 { font-size:1rem; margin:0 0 .25rem; }
+  .card p { margin:.25rem 0 .75rem; color:var(--muted); font-size:.9rem; }
+  button { font:inherit; padding:.65rem 1.1rem; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.secondary { background:var(--track); color:var(--fg); padding:.5rem .8rem; font-size:.9rem; }
+  .tag { margin-left:.6rem; font-size:.9rem; color:var(--muted); }
+  .tag.ok { color:var(--ok); }
+  #msg { min-height:1.4em; font-size:.9rem; color:var(--muted); margin-bottom:.75rem; }
+  #msg.err { color:var(--err); }
+  #swatch { height:90px; border-radius:10px; border:1px solid var(--track); margin-bottom:.75rem; }
+  .row { display:flex; align-items:center; gap:.7rem; margin:.7rem 0; }
+  .label { width:1.1rem; font-weight:700; }
+  .track { flex:1; height:26px; background:var(--track); border-radius:6px; overflow:hidden; }
+  .bar { height:100%; width:0; transition:width .5s; }
+  .val { width:2.4rem; text-align:right; font-variant-numeric:tabular-nums; }
+  .readout { font-family:ui-monospace,monospace; margin:.75rem 0; line-height:1.6; }
+  .actions { display:flex; gap:.5rem; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+  <h1>Color sensor</h1>
+  <div class="conn"><span class="dot" id="dot"></span><span id="conn">Checking ESP32…</span></div>
+
+  <div class="card">
+    <h2>1. Calibrate</h2>
+    <p>Place the sensor on a white surface, then press the button.</p>
+    <button id="btnCal">Calibrate</button><span class="tag" id="calTag"></span>
+  </div>
+
+  <div class="card">
+    <h2>2. Measure</h2>
+    <p>Place the sensor on the colored surface, then press the button.</p>
+    <button id="btnMeas" disabled>Measure</button>
+  </div>
+
+  <div id="msg"></div>
+
+  <div class="card" id="result" hidden>
+    <h2>Result</h2>
+    <div id="swatch"></div>
+    <div class="row"><span class="label" style="color:#e53935">R</span><div class="track"><div class="bar" id="br" style="background:#e53935"></div></div><span class="val" id="vr">0</span></div>
+    <div class="row"><span class="label" style="color:#43a047">G</span><div class="track"><div class="bar" id="bg" style="background:#43a047"></div></div><span class="val" id="vg">0</span></div>
+    <div class="row"><span class="label" style="color:#1e88e5">B</span><div class="track"><div class="bar" id="bb" style="background:#1e88e5"></div></div><span class="val" id="vb">0</span></div>
+    <div class="readout" id="readout"></div>
+    <div class="actions">
+      <button class="secondary" id="copyRgb">Copy RGB</button>
+      <button class="secondary" id="copyHex">Copy HEX</button>
+    </div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const hex2 = n => n.toString(16).padStart(2, "0").toUpperCase();
+let cur = null;      // current measurement
+let lastTime = 0;
+
+async function send(cmd) {
+  $("btnCal").disabled = $("btnMeas").disabled = true;
+  try {
+    await fetch("/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd }) });
+  } catch (e) {}
+  refresh();
+}
+$("btnCal").onclick = () => send("calibrate");
+$("btnMeas").onclick = () => send("measure");
+
+function copyText(text, btn) {
+  const done = () => { const old = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => (btn.textContent = old), 1500); };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, () => fallback());
+  } else fallback();
+  function fallback() {     // for plain http:// on a local network
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) {}
+    ta.remove();
+  }
+}
+$("copyRgb").onclick = e => cur && copyText(`rgb(${cur.r}, ${cur.g}, ${cur.b})`, e.target);
+$("copyHex").onclick = e => cur && copyText(`#${hex2(cur.r)}${hex2(cur.g)}${hex2(cur.b)}`, e.target);
+
+function showResult(d) {
+  cur = d;
+  $("result").hidden = false;
+  for (const k of ["r", "g", "b"]) {
+    $("b" + k).style.width = (d[k] / 255 * 100) + "%";
+    $("v" + k).textContent = d[k];
+  }
+  $("swatch").style.background = `rgb(${d.r},${d.g},${d.b})`;
+  $("readout").innerHTML = `RGB: ${d.r}, ${d.g}, ${d.b}<br>HEX: #${hex2(d.r)}${hex2(d.g)}${hex2(d.b)}`;
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("/state", { cache: "no-store" })).json(); }
+  catch (e) { $("msg").className = "err"; $("msg").textContent = "Can’t reach the server."; return; }
+
+  $("dot").className = "dot" + (s.online ? " on" : "");
+  $("conn").textContent = s.online ? "ESP32 connected" : "ESP32 not connected";
+
+  const idle = !s.busy && s.online;
+  $("btnCal").disabled = !idle;
+  $("btnMeas").disabled = !(idle && s.calibrated);
+  $("calTag").textContent = s.calibrated ? "✓ Calibrated" : "Not calibrated";
+  $("calTag").className = "tag" + (s.calibrated ? " ok" : "");
+
+  const msg = $("msg");
+  msg.className = s.error ? "err" : "";
+  msg.textContent = s.error ||
+    (s.busy === "calibrate" ? "Calibrating… keep the sensor on the white surface." :
+     s.busy === "measure" ? "Measuring… keep the sensor still." : "");
+
+  if (s.latest && s.latest.time !== lastTime) { lastTime = s.latest.time; showResult(s.latest); }
+}
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>
